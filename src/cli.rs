@@ -1,8 +1,11 @@
 use crate::auth::{callback, oauth, store};
 use crate::config;
+use crate::proxy::AppState;
+use crate::tokens::TokenManager;
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::{Parser, Subcommand};
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
@@ -140,6 +143,20 @@ pub async fn run_models() -> Result<()> {
     }
     println!("{body}");
     Ok(())
+}
+
+pub async fn run_serve(host: String, port: u16, require_key: Option<String>, model_map: Vec<(String, String)>) -> Result<()> {
+    let client = reqwest::Client::new();
+    let tokens = TokenManager::from_disk(client.clone()).await?;
+    let state = AppState {
+        http: client,
+        tokens,
+        upstream_base: config::UPSTREAM_BASE_URL.to_string(),
+        default_model: config::DEFAULT_MODEL.to_string(),
+        model_map: model_map.into_iter().collect::<BTreeMap<_, _>>(),
+        require_key,
+    };
+    crate::proxy::serve(state, &host, port).await
 }
 
 fn fmt_dur(secs: u64) -> String {

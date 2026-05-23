@@ -12,8 +12,8 @@ async fn main() -> anyhow::Result<()> {
         Command::Login { no_browser } => cli::run_login(no_browser).await,
         Command::Logout => cli::run_logout().await,
         Command::Status => cli::run_status().await,
-        Command::Serve { .. } => {
-            anyhow::bail!("serve 尚未实现(见 Task 16)")
+        Command::Serve { port, host, require_key, model_map } => {
+            cli::run_serve(host, port, require_key, model_map).await
         }
         Command::Models => cli::run_models().await,
     }
