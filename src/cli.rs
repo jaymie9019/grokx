@@ -1,7 +1,9 @@
 use crate::auth::{callback, oauth, store};
 use crate::config;
 use anyhow::{bail, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::{Parser, Subcommand};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 #[command(name = "grokx", version, about = "Local OAuth proxy for xAI Grok")]
@@ -74,13 +76,93 @@ pub async fn run_login(no_browser: bool) -> Result<()> {
     Ok(())
 }
 
-// TEMP stubs — real implementations land in Task 10. Keep these signatures.
+/// 从 JWT(不验签)取某个字符串 claim。
+pub fn jwt_claim(jwt: &str, key: &str) -> Option<String> {
+    let mid = jwt.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(mid).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get(key).and_then(|x| x.as_str()).map(|s| s.to_string())
+}
+
 pub async fn run_logout() -> Result<()> {
-    unimplemented!("run_logout: implemented in Task 10")
+    store::delete()?;
+    println!("已退出登录,凭证已删除。");
+    Ok(())
 }
+
 pub async fn run_status() -> Result<()> {
-    unimplemented!("run_status: implemented in Task 10")
+    let tokens = match store::load() {
+        Ok(t) => t,
+        Err(_) => {
+            println!("未登录。运行 `grokx login`。");
+            return Ok(());
+        }
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let remaining = tokens.expires_at.saturating_sub(now);
+    println!("已登录。access token {} 后过期({}s)。", fmt_dur(remaining), remaining);
+    if let Some(id) = &tokens.id_token {
+        if let Some(scope) = jwt_claim(id, "scope") {
+            println!("scope: {scope}");
+        }
+    }
+    // 探测上游连通性。
+    let client = reqwest::Client::new();
+    let at = if tokens.is_expired(config::REFRESH_SKEW_SECS) {
+        "(token 已过期,serve 时会自动刷新)".to_string()
+    } else {
+        match client
+            .get(format!("{}/models", config::UPSTREAM_BASE_URL))
+            .header("authorization", format!("Bearer {}", tokens.access_token))
+            .send()
+            .await
+        {
+            Ok(r) => format!("上游 /models -> HTTP {}", r.status()),
+            Err(e) => format!("上游不可达: {e}"),
+        }
+    };
+    println!("{at}");
+    Ok(())
 }
+
 pub async fn run_models() -> Result<()> {
-    unimplemented!("run_models: implemented in Task 10")
+    let tokens = store::load().map_err(|_| anyhow::anyhow!("未登录。运行 `grokx login`。"))?;
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{}/models", config::UPSTREAM_BASE_URL))
+        .header("authorization", format!("Bearer {}", tokens.access_token))
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        bail!("HTTP {status}: {body}");
+    }
+    println!("{body}");
+    Ok(())
+}
+
+fn fmt_dur(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    format!("{h}h{m}m")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    #[test]
+    fn extracts_scopes_from_id_token() {
+        let payload = serde_json::json!({ "scope": "openid api:access" }).to_string();
+        let mid = URL_SAFE_NO_PAD.encode(payload.as_bytes());
+        let jwt = format!("header.{mid}.sig");
+        assert_eq!(jwt_claim(&jwt, "scope").unwrap(), "openid api:access");
+    }
+
+    #[test]
+    fn jwt_claim_handles_garbage() {
+        assert!(jwt_claim("not-a-jwt", "scope").is_none());
+    }
 }
