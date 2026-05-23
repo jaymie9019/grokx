@@ -1,2 +1,22 @@
+# Rust build artifacts
 /target
 **/*.rs.bk
+
+# Local credentials / environment (never commit secrets)
+.env
+.env.*
+*.token
+/.grokx/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Claude Code agent runtime & git worktrees (machine-local, not part of the project)
+.claude/
