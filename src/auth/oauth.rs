@@ -1,8 +1,10 @@
+use crate::auth::store::TokenSet;
 use crate::config;
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Pkce {
     pub verifier: String,
@@ -62,6 +64,112 @@ pub fn parse_callback(input: &str, expected_state: &str) -> Result<String> {
     Ok(raw.to_string())
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[derive(serde::Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+    id_token: Option<String>,
+    token_type: Option<String>,
+}
+
+/// 通过 OIDC discovery 取 token_endpoint,并校验 host 属于 .x.ai 且 https。
+pub async fn discover_token_endpoint(client: &reqwest::Client) -> Result<String> {
+    let resp = client
+        .get(config::OAUTH_DISCOVERY_URL)
+        .header("accept", "application/json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("OIDC discovery failed: HTTP {}", resp.status());
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let endpoint = v
+        .get("token_endpoint")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| anyhow!("discovery missing token_endpoint"))?
+        .to_string();
+    validate_xai_endpoint(&endpoint)?;
+    Ok(endpoint)
+}
+
+fn validate_xai_endpoint(endpoint: &str) -> Result<()> {
+    let url = url::Url::parse(endpoint)?;
+    if url.scheme() != "https" {
+        bail!("token endpoint not https: {endpoint}");
+    }
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    if host != "x.ai" && !host.ends_with(".x.ai") {
+        bail!("token endpoint host not on x.ai: {host}");
+    }
+    Ok(())
+}
+
+async fn post_token(client: &reqwest::Client, endpoint: &str, form: &[(&str, &str)], fallback_refresh: &str) -> Result<TokenSet> {
+    let started = now_secs();
+    let resp = client
+        .post(endpoint)
+        .header("accept", "application/json")
+        .form(form)
+        .send()
+        .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("token request failed (HTTP {status}): {text}");
+    }
+    let parsed: TokenResponse =
+        serde_json::from_str(&text).map_err(|e| anyhow!("token response not JSON: {e}"))?;
+    let refresh_token = parsed.refresh_token.unwrap_or_else(|| fallback_refresh.to_string());
+    if refresh_token.is_empty() {
+        bail!("token response missing refresh_token");
+    }
+    Ok(TokenSet {
+        access_token: parsed.access_token,
+        refresh_token,
+        expires_at: started + parsed.expires_in.unwrap_or(3600),
+        id_token: parsed.id_token,
+        token_type: parsed.token_type.unwrap_or_else(|| "Bearer".to_string()),
+    })
+}
+
+pub async fn exchange_code(
+    client: &reqwest::Client,
+    token_endpoint: &str,
+    code: &str,
+    verifier: &str,
+    challenge: &str,
+) -> Result<TokenSet> {
+    let redirect = config::redirect_uri();
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect.as_str()),
+        ("client_id", config::OAUTH_CLIENT_ID),
+        ("code_verifier", verifier),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+    ];
+    post_token(client, token_endpoint, &form, "").await
+}
+
+pub async fn refresh_tokens(
+    client: &reqwest::Client,
+    token_endpoint: &str,
+    refresh_token: &str,
+) -> Result<TokenSet> {
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("client_id", config::OAUTH_CLIENT_ID),
+        ("refresh_token", refresh_token),
+    ];
+    post_token(client, token_endpoint, &form, refresh_token).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +223,48 @@ mod tests {
     fn parse_callback_surfaces_oauth_error() {
         let err = parse_callback("http://x/cb?error=access_denied", "s1").unwrap_err();
         assert!(err.to_string().contains("access_denied"));
+    }
+
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn exchange_code_parses_tokens() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at1", "refresh_token": "rt1",
+                "expires_in": 3600, "token_type": "Bearer"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let endpoint = format!("{}/oauth2/token", server.uri());
+        let tok = exchange_code(&client, &endpoint, "code1", "verifier1", "chal1")
+            .await
+            .unwrap();
+        assert_eq!(tok.access_token, "at1");
+        assert_eq!(tok.refresh_token, "rt1");
+        assert!(tok.expires_at > 0);
+    }
+
+    #[tokio::test]
+    async fn refresh_tokens_keeps_old_refresh_when_missing() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at2", "expires_in": 3600, "token_type": "Bearer"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let endpoint = format!("{}/oauth2/token", server.uri());
+        let tok = refresh_tokens(&client, &endpoint, "old_refresh").await.unwrap();
+        assert_eq!(tok.access_token, "at2");
+        assert_eq!(tok.refresh_token, "old_refresh"); // 回退保留旧 refresh
     }
 }
