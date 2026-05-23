@@ -2,7 +2,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use std::sync::Arc;
 use tower::ServiceExt;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use grokx::auth::store::TokenSet;
@@ -119,4 +119,62 @@ data: [DONE]\n\n";
     assert!(text.contains("event: content_block_delta"));
     assert!(text.contains("event: message_delta"));
     assert!(text.contains("event: message_stop"));
+}
+
+#[tokio::test]
+async fn model_map_routes_claude_name_to_grok() {
+    let server = MockServer::start().await;
+    // 仅当上游请求体里的 model 是映射后的 grok-3-mini 时才匹配。
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("\"model\":\"grok-3-mini\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id":"c","model":"grok-3-mini",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+        })))
+        .mount(&server)
+        .await;
+
+    let mut st = state(format!("{}/v1", server.uri()));
+    st.model_map = std::collections::BTreeMap::from([
+        ("claude-3-5-haiku-20241022".to_string(), "grok-3-mini".to_string()),
+    ]);
+    let app = router(st);
+    let req_body = serde_json::json!({
+        "model": "claude-3-5-haiku-20241022",
+        "max_tokens": 50,
+        "messages": [{"role":"user","content":"hi"}]
+    });
+    let req = Request::builder()
+        .method("POST").uri("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(req_body.to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    // 若映射失效(发送 grok-4.3),上游 mock 不匹配 -> 非 200。
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn upstream_429_passed_through_with_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "30").set_body_string("rate limited"))
+        .mount(&server)
+        .await;
+
+    let app = router(state(format!("{}/v1", server.uri())));
+    let req_body = serde_json::json!({
+        "model": "claude-3-5-sonnet-20241022",
+        "max_tokens": 50,
+        "messages": [{"role":"user","content":"hi"}]
+    });
+    let req = Request::builder()
+        .method("POST").uri("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(req_body.to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(resp.headers().get("retry-after").unwrap(), "30");
 }

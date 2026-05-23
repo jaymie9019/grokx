@@ -28,6 +28,7 @@ async fn passthrough(state: &AppState, headers: &HeaderMap, upstream_path: &str,
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/json")
         .to_string();
+    let retry_after = resp.headers().get("retry-after").cloned();
     // 不论流式与否,都把上游字节流原样透传(流式 SSE 也正确)。
     let stream = resp.bytes_stream();
     let mut out = Response::new(Body::from_stream(stream));
@@ -35,6 +36,9 @@ async fn passthrough(state: &AppState, headers: &HeaderMap, upstream_path: &str,
     let ct_value = axum::http::HeaderValue::from_str(&ct)
         .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));
     out.headers_mut().insert("content-type", ct_value);
+    if let Some(ra) = retry_after {
+        out.headers_mut().insert("retry-after", ra);
+    }
     Ok(out)
 }
 

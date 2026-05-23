@@ -8,11 +8,17 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures::StreamExt;
 
-fn policy(state: &AppState) -> pipeline::TranslationPolicy {
+fn policy(state: &AppState, req: &amodels::AnthropicRequest) -> pipeline::TranslationPolicy {
+    // 用传入的 Claude 模型名查用户映射;未命中则回退默认 grok 模型。
+    let target = state
+        .model_map
+        .get(&req.model)
+        .cloned()
+        .unwrap_or_else(|| state.default_model.clone());
     pipeline::TranslationPolicy {
-        reasoning_model: Some(state.default_model.clone()),
-        completion_model: Some(state.default_model.clone()),
-        model_map: state.model_map.clone(),
+        reasoning_model: Some(target.clone()),
+        completion_model: Some(target),
+        model_map: std::collections::BTreeMap::new(), // 已自行解析,避免 select_model 二次映射
         ignore_terms: Vec::new(),
     }
 }
@@ -28,7 +34,8 @@ async fn token(state: &AppState) -> Result<String, AppError> {
 pub async fn messages(State(s): State<AppState>, h: HeaderMap, Json(req): Json<amodels::AnthropicRequest>) -> Result<Response, AppError> {
     check_require_key(&s, &h)?;
     let is_stream = req.stream.unwrap_or(false);
-    let openai_req = pipeline::translate_request(req, &policy(&s))?;
+    let pol = policy(&s, &req);
+    let openai_req = pipeline::translate_request(req, &pol)?;
     let access = token(&s).await?;
     let url = format!("{}/chat/completions", s.upstream_base);
 
@@ -41,9 +48,21 @@ pub async fn messages(State(s): State<AppState>, h: HeaderMap, Json(req): Json<a
         .await?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
+        let status = axum::http::StatusCode::from_u16(resp.status().as_u16())
+            .unwrap_or(axum::http::StatusCode::BAD_GATEWAY);
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
         let text = resp.text().await.unwrap_or_default();
-        return Err(AppError::Upstream(format!("upstream {status}: {text}")));
+        let mut out = (status, text).into_response();
+        if let Some(ra) = retry_after {
+            if let Ok(hv) = HeaderValue::from_str(&ra) {
+                out.headers_mut().insert("retry-after", hv);
+            }
+        }
+        return Ok(out);
     }
 
     if is_stream {
@@ -80,7 +99,15 @@ fn create_sse_stream(
         futures::pin_mut!(upstream);
 
         while let Some(chunk) = upstream.next().await {
-            let Ok(bytes) = chunk else { break; };
+            let bytes = match chunk {
+                Ok(b) => b,
+                Err(e) => {
+                    for ev in tstream::translate_error(format!("upstream stream error: {e}")) {
+                        yield Ok(Bytes::from(serialize_event(&ev)));
+                    }
+                    break;
+                }
+            };
             buffer.push_str(&String::from_utf8_lossy(&bytes));
             while let Some(pos) = buffer.find("\n\n") {
                 let line = buffer[..pos].to_string();
