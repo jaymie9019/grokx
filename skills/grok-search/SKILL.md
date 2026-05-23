@@ -7,27 +7,29 @@ description: Use this skill whenever you need current, real-time information fro
 
 This skill answers time-sensitive questions by delegating live web/X search to Grok through the `grokx` CLI. Grok runs the searches server-side and returns a summarized answer with citations; you relay that answer (with its sources) to the user. Work through the three steps below — they're ordered so the tool is guaranteed to be present and authenticated before you search.
 
-## Step 1 — Ensure `grokx` is installed
+## Step 1 — Ensure `grokx` is installed and current
 
-The binary may not be present yet, so check and install if missing. Run from this skill's directory:
+Always run the bootstrap script first — it's fast and idempotent. Run it from this skill's directory:
 
 ```bash
-command -v grokx >/dev/null 2>&1 || bash scripts/install.sh
+GROKX="$(bash scripts/install.sh)"
 ```
 
-`scripts/install.sh` detects the OS/arch and downloads the latest prebuilt binary from GitHub Releases into `~/.local/bin/grokx` (no sudo). If `~/.local/bin` isn't on PATH, the installer says so — in that case call the binary by full path (`~/.local/bin/grokx`) for the remaining steps, and tell the user to add `~/.local/bin` to their PATH for manual use.
+The script ensures a `grokx` that supports the `search` subcommand is present: it reuses an existing one only if `grokx search` works, and otherwise downloads the latest prebuilt binary from GitHub Releases into `~/.local/bin/grokx` (no sudo). This matters because a stale `grokx` (installed before `search` existed) would otherwise be used and fail. The script's final stdout line is the path to a usable binary, captured into `$GROKX`.
 
-If the platform is unsupported or the download fails, the installer prints a `cargo install --git https://github.com/jaymie9019/grokx` fallback (that path needs the Rust toolchain).
+Use `"$GROKX"` for every command below. On most setups it's just `grokx` on PATH; if it had to be installed to `~/.local/bin` and that dir isn't on PATH, `$GROKX` is the full path so commands still work. (If a later step runs in a separate shell where `$GROKX` is unset, use the path the script printed — commonly `grokx`.) If the installer noted `~/.local/bin` isn't on PATH, tell the user to add it for their own manual use.
+
+If the platform is unsupported or the download fails, the installer prints a `cargo install --git https://github.com/jaymie9019/grokx` fallback (needs the Rust toolchain).
 
 ## Step 2 — Ensure the user is authenticated (one-time)
 
 `grokx` uses the user's own xAI Grok subscription via OAuth. Check the login state first:
 
 ```bash
-grokx status
+"$GROKX" status
 ```
 
-If it reports "未登录" / "not logged in", **you cannot complete login for the user** — `grokx login` opens a browser for them to authorize, which only they can do. Surface this instruction clearly and stop, rather than retrying in a loop:
+If it reports "未登录" / "not logged in", **you cannot complete login for the user** — `grokx login` opens a browser for them to authorize, which only they can do. Surface this instruction clearly and stop, rather than retrying in a loop. Tell the user to run (using the path from Step 1 if `grokx` isn't on their PATH yet):
 
 ```bash
 grokx login   # one-time; opens a browser, ~20s, credential persists
@@ -38,7 +40,7 @@ Once they confirm they've logged in, continue. (Auth persists across runs, and t
 ## Step 3 — Search
 
 ```bash
-grokx search "<a specific, self-contained query>" [--depth fast|expert|heavy] [--no-x] [--no-web] [--timeout <secs>]
+"$GROKX" search "<a specific, self-contained query>" [--depth fast|expert|heavy] [--no-x] [--no-web] [--timeout <secs>]
 ```
 
 Choose `--depth` by how hard the question is — this maps to how much compute Grok spends:
