@@ -10,6 +10,7 @@ pub const REDIRECT_PATH: &str = "/callback";
 
 pub const UPSTREAM_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_MODEL: &str = "grok-4.3";
+pub const MULTI_AGENT_MODEL: &str = "grok-4.20-multi-agent-0309";
 
 pub const REFRESH_SKEW_SECS: u64 = 120;
 pub const CALLBACK_TIMEOUT_SECS: u64 = 180;

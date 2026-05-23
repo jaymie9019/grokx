@@ -4,5 +4,6 @@ pub mod config;
 pub mod error;
 pub mod models;
 pub mod proxy;
+pub mod search;
 pub mod tokens;
 pub mod translate;
