@@ -9,6 +9,10 @@ description = "Local OAuth proxy for xAI Grok subscriptions (OpenAI + Anthropic 
 name = "grokx"
 path = "src/main.rs"
 
+[lib]
+name = "grokx"
+path = "src/lib.rs"
+
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "time"] }
 axum = { version = "0.7", features = ["http2"] }

@@ -1,14 +1,5 @@
-mod auth;
-mod cli;
-mod config;
-mod error;
-mod models;
-mod proxy;
-mod tokens;
-mod translate;
-
 use clap::Parser;
-use cli::{Cli, Command};
+use grokx::cli::{self, Cli, Command};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
