@@ -8,8 +8,10 @@ description: Use when you need current or up-to-date information from the web or
 When you need fresh information from the web or X, call the `grokx` CLI:
 
 ```bash
-grokx search "<a specific, self-contained query>" [--depth fast|expert|heavy] [--no-x] [--no-web]
+grokx search "<a specific, self-contained query>" [--depth fast|expert|heavy] [--no-x] [--no-web] [--timeout <secs>]
 ```
+
+`--timeout <secs>` sets the request timeout (default by depth: fast 60 / expert 180 / heavy 300). Note: `--depth heavy` can take minutes — if you invoke this, allow a longer command timeout.
 
 ## When to use which depth
 - `--depth fast` — quick lookups (single agent, low effort).

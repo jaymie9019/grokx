@@ -28,7 +28,7 @@ async fn search_core_injects_token_and_renders_markdown() {
 
     let client = reqwest::Client::new();
     let base = format!("{}/v1", server.uri());
-    let md = search_core(&client, &base, "tok-123", "最新 Rust 版本?", Depth::Expert, &Sources { web: true, x: true })
+    let md = search_core(&client, &base, "tok-123", "最新 Rust 版本?", Depth::Expert, &Sources { web: true, x: true }, 30)
         .await
         .unwrap();
 
@@ -48,8 +48,29 @@ async fn search_core_surfaces_403_tier_message() {
 
     let client = reqwest::Client::new();
     let base = format!("{}/v1", server.uri());
-    let err = search_core(&client, &base, "tok", "q", Depth::Fast, &Sources { web: true, x: false })
+    let err = search_core(&client, &base, "tok", "q", Depth::Fast, &Sources { web: true, x: false }, 30)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("403"));
+}
+
+#[tokio::test]
+async fn search_core_times_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(3))
+                .set_body_json(serde_json::json!({"output": []})),
+        )
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::new();
+    let base = format!("{}/v1", server.uri());
+    let err = search_core(&client, &base, "tok", "q", Depth::Fast, &Sources { web: true, x: false }, 1)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("超时"), "expected timeout error, got: {err}");
 }

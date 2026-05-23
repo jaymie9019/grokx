@@ -55,6 +55,9 @@ pub enum Command {
         /// 关闭 X 搜索(默认开)
         #[arg(long)]
         no_x: bool,
+        /// 请求超时秒数(默认:fast 60 / expert 180 / heavy 300)
+        #[arg(long)]
+        timeout: Option<u64>,
     },
 }
 
@@ -75,9 +78,11 @@ impl From<DepthArg> for crate::search::Depth {
     }
 }
 
-pub async fn run_search(query: String, depth: DepthArg, no_web: bool, no_x: bool) -> Result<()> {
+pub async fn run_search(query: String, depth: DepthArg, no_web: bool, no_x: bool, timeout: Option<u64>) -> Result<()> {
+    let depth: crate::search::Depth = depth.into();
     let sources = crate::search::Sources { web: !no_web, x: !no_x };
-    crate::search::run_search(query, depth.into(), sources).await
+    let secs = timeout.unwrap_or_else(|| depth.default_timeout_secs());
+    crate::search::run_search(query, depth, sources, secs).await
 }
 
 fn parse_kv(s: &str) -> Result<(String, String), String> {

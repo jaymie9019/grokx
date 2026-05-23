@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Citation {
@@ -125,6 +126,13 @@ impl Depth {
             Depth::Expert | Depth::Heavy => "high",
         }
     }
+    pub fn default_timeout_secs(self) -> u64 {
+        match self {
+            Depth::Fast => 60,
+            Depth::Expert => 180,
+            Depth::Heavy => 300,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -161,14 +169,23 @@ pub async fn search_core(
     query: &str,
     depth: Depth,
     sources: &Sources,
+    timeout_secs: u64,
 ) -> anyhow::Result<String> {
     let body = build_request(query, depth, sources);
-    let resp = client
+    let resp = match client
         .post(format!("{base_url}/responses"))
         .header("authorization", format!("Bearer {token}"))
+        .timeout(Duration::from_secs(timeout_secs))
         .json(&body)
         .send()
-        .await?;
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            anyhow::bail!("搜索超时(>{timeout_secs}s):可用 --timeout 调大,或改用 --depth fast。");
+        }
+        Err(e) => return Err(e.into()),
+    };
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
@@ -191,22 +208,14 @@ pub async fn search_core(
 }
 
 /// 编排:取(自动刷新的)token,调用 search_core,打印 Markdown。
-pub async fn run_search(query: String, depth: Depth, sources: Sources) -> anyhow::Result<()> {
+pub async fn run_search(query: String, depth: Depth, sources: Sources, timeout_secs: u64) -> anyhow::Result<()> {
     if !sources.web && !sources.x {
         anyhow::bail!("至少需要启用一个搜索源(不要同时 --no-web 和 --no-x)");
     }
     let client = reqwest::Client::new();
     let tokens = crate::tokens::TokenManager::from_disk(client.clone()).await?;
     let token = tokens.valid_access_token().await?;
-    let md = search_core(
-        &client,
-        crate::config::UPSTREAM_BASE_URL,
-        &token,
-        &query,
-        depth,
-        &sources,
-    )
-    .await?;
+    let md = search_core(&client, crate::config::UPSTREAM_BASE_URL, &token, &query, depth, &sources, timeout_secs).await?;
     println!("{md}");
     Ok(())
 }
@@ -315,9 +324,16 @@ mod tests {
 
     #[tokio::test]
     async fn run_search_errors_when_both_sources_off() {
-        let err = run_search("q".into(), Depth::Fast, Sources { web: false, x: false })
+        let err = run_search("q".into(), Depth::Fast, Sources { web: false, x: false }, 60)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("搜索源"));
+    }
+
+    #[test]
+    fn depth_default_timeouts() {
+        assert_eq!(Depth::Fast.default_timeout_secs(), 60);
+        assert_eq!(Depth::Expert.default_timeout_secs(), 180);
+        assert_eq!(Depth::Heavy.default_timeout_secs(), 300);
     }
 }
