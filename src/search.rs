@@ -152,6 +152,43 @@ pub fn build_request(query: &str, depth: Depth, sources: &Sources) -> Value {
     })
 }
 
+/// 可测核心:用给定 client/base/token 调 Responses 并渲染 Markdown。
+pub async fn search_core(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    query: &str,
+    depth: Depth,
+    sources: &Sources,
+) -> anyhow::Result<String> {
+    let body = build_request(query, depth, sources);
+    let resp = client
+        .post(format!("{base_url}/responses"))
+        .header("authorization", format!("Bearer {token}"))
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        if status.as_u16() == 403 {
+            anyhow::bail!("搜索失败 (HTTP 403):订阅 tier 可能不支持该模型/工具。{text}");
+        }
+        anyhow::bail!("搜索失败 (HTTP {status}): {text}");
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("响应不是合法 JSON: {e}"))?;
+    let result = parse_response(&v);
+    if result.answer.is_empty() {
+        eprintln!("[grokx] 警告:未能从响应中提取正文。原始响应:\n{text}");
+        anyhow::bail!("搜索返回为空");
+    }
+    if result.citations.is_empty() {
+        eprintln!("[grokx] 提示:本次未提取到结构化来源。");
+    }
+    Ok(render_markdown(&result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
