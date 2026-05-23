@@ -83,3 +83,40 @@ async fn count_tokens_without_max_tokens_succeeds() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert!(v["input_tokens"].as_u64().unwrap() > 0);
 }
+
+#[tokio::test]
+async fn messages_streaming_emits_anthropic_events() {
+    let server = MockServer::start().await;
+    // 上游返回两段 OpenAI SSE chunk + [DONE]。
+    let sse = "data: {\"id\":\"c1\",\"model\":\"grok-4.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n\
+data: {\"id\":\"c1\",\"model\":\"grok-4.3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse))
+        .mount(&server)
+        .await;
+
+    let app = router(state(format!("{}/v1", server.uri())));
+    let req_body = serde_json::json!({
+        "model": "claude-3-5-sonnet-20241022",
+        "max_tokens": 100,
+        "stream": true,
+        "messages": [{"role":"user","content":"hi"}]
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(req_body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get("content-type").unwrap(), "text/event-stream");
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("event: message_start"));
+    assert!(text.contains("event: content_block_delta"));
+    assert!(text.contains("event: message_delta"));
+    assert!(text.contains("event: message_stop"));
+}
