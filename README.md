@@ -9,11 +9,17 @@
 
 ## 安装
 
+预编译二进制(macOS arm64/x86_64、Linux x86_64),无需 Rust:从 [Releases](https://github.com/jaymie9019/grokx/releases/latest) 下载对应 `grokx-<target>.tar.gz` 解压即用。
+
+或从源码安装(需 Rust):
+
 ```bash
 git clone git@github.com:jaymie9019/grokx.git
 cd grokx
 cargo install --path .
 ```
+
+> 用 Claude Code 的 `grok-search` skill 时无需手动安装——它会自动下载最新二进制(见下文)。
 
 ## 登录(一次即可)
 
