@@ -32,7 +32,9 @@ async fn passthrough(state: &AppState, headers: &HeaderMap, upstream_path: &str,
     let stream = resp.bytes_stream();
     let mut out = Response::new(Body::from_stream(stream));
     *out.status_mut() = status;
-    out.headers_mut().insert("content-type", axum::http::HeaderValue::from_str(&ct).unwrap());
+    let ct_value = axum::http::HeaderValue::from_str(&ct)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));
+    out.headers_mut().insert("content-type", ct_value);
     Ok(out)
 }
 
