@@ -189,6 +189,27 @@ pub async fn search_core(
     Ok(render_markdown(&result))
 }
 
+/// 编排:取(自动刷新的)token,调用 search_core,打印 Markdown。
+pub async fn run_search(query: String, depth: Depth, sources: Sources) -> anyhow::Result<()> {
+    if !sources.web && !sources.x {
+        anyhow::bail!("至少需要启用一个搜索源(不要同时 --no-web 和 --no-x)");
+    }
+    let client = reqwest::Client::new();
+    let tokens = crate::tokens::TokenManager::from_disk(client.clone()).await?;
+    let token = tokens.valid_access_token().await?;
+    let md = search_core(
+        &client,
+        crate::config::UPSTREAM_BASE_URL,
+        &token,
+        &query,
+        depth,
+        &sources,
+    )
+    .await?;
+    println!("{md}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

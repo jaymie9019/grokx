@@ -42,6 +42,42 @@ pub enum Command {
     },
     /// 列出上游可用模型
     Models,
+    /// 用 Grok 联网搜索并汇总(给 agent 当工具用)
+    Search {
+        /// 搜索问题(用引号包住整句)
+        query: String,
+        /// 深度档:fast / expert(默认)/ heavy(多 agent)
+        #[arg(long, value_enum, default_value_t = DepthArg::Expert)]
+        depth: DepthArg,
+        /// 关闭网页搜索(默认开)
+        #[arg(long)]
+        no_web: bool,
+        /// 关闭 X 搜索(默认开)
+        #[arg(long)]
+        no_x: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum DepthArg {
+    Fast,
+    Expert,
+    Heavy,
+}
+
+impl From<DepthArg> for crate::search::Depth {
+    fn from(d: DepthArg) -> Self {
+        match d {
+            DepthArg::Fast => crate::search::Depth::Fast,
+            DepthArg::Expert => crate::search::Depth::Expert,
+            DepthArg::Heavy => crate::search::Depth::Heavy,
+        }
+    }
+}
+
+pub async fn run_search(query: String, depth: DepthArg, no_web: bool, no_x: bool) -> Result<()> {
+    let sources = crate::search::Sources { web: !no_web, x: !no_x };
+    crate::search::run_search(query, depth.into(), sources).await
 }
 
 fn parse_kv(s: &str) -> Result<(String, String), String> {

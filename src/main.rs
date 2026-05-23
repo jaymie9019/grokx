@@ -16,5 +16,8 @@ async fn main() -> anyhow::Result<()> {
             cli::run_serve(host, port, require_key, model_map).await
         }
         Command::Models => cli::run_models().await,
+        Command::Search { query, depth, no_web, no_x } => {
+            cli::run_search(query, depth, no_web, no_x).await
+        }
     }
 }
