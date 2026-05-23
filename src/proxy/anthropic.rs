@@ -106,14 +106,26 @@ fn create_sse_stream(
     }
 }
 
-pub async fn count_tokens(State(s): State<AppState>, h: HeaderMap, Json(req): Json<amodels::AnthropicRequest>) -> Result<Response, AppError> {
+/// 宽松的 count_tokens 请求体:Anthropic 的 count_tokens 不要求 max_tokens,
+/// 故用独立结构避免误判 422。仅取估算所需字段,未知字段忽略。
+#[derive(serde::Deserialize)]
+pub(crate) struct CountTokensRequest {
+    #[serde(default)]
+    messages: serde_json::Value,
+    #[serde(default)]
+    system: serde_json::Value,
+}
+
+#[allow(private_interfaces)]
+pub async fn count_tokens(State(s): State<AppState>, h: HeaderMap, Json(req): Json<CountTokensRequest>) -> Result<Response, AppError> {
     check_require_key(&s, &h)?;
     let approx = approx_input_tokens(&req);
     Ok(Json(serde_json::json!({ "input_tokens": approx })).into_response())
 }
 
-fn approx_input_tokens(req: &amodels::AnthropicRequest) -> u32 {
-    // 粗略估算:全部文本字符数 / 4。
-    let text = serde_json::to_string(&req.messages).unwrap_or_default();
+fn approx_input_tokens(req: &CountTokensRequest) -> u32 {
+    // 粗略估算:messages + system 的序列化字符数 / 4。
+    let mut text = serde_json::to_string(&req.messages).unwrap_or_default();
+    text.push_str(&serde_json::to_string(&req.system).unwrap_or_default());
     (text.chars().count() / 4) as u32
 }

@@ -62,3 +62,24 @@ async fn messages_translates_to_anthropic_response() {
     assert_eq!(v["content"][0]["type"], "text");
     assert_eq!(v["content"][0]["text"], "Hello!");
 }
+
+#[tokio::test]
+async fn count_tokens_without_max_tokens_succeeds() {
+    // Anthropic count_tokens 请求不带 max_tokens,必须返回 200 而非 422。
+    let app = router(state("http://unused/v1".into()));
+    let req_body = serde_json::json!({
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": [{"role":"user","content":"hello world this is a token count test"}]
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/messages/count_tokens")
+        .header("content-type", "application/json")
+        .body(Body::from(req_body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["input_tokens"].as_u64().unwrap() > 0);
+}
