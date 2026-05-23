@@ -1,4 +1,108 @@
 use serde_json::{json, Value};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Citation {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub answer: String,
+    pub citations: Vec<Citation>,
+}
+
+/// 防御式解析 xAI Responses(OpenAI 兼容)返回:抽取正文 + 来源 URL。
+pub fn parse_response(v: &Value) -> SearchResult {
+    let mut answer = String::new();
+    let mut citations: Vec<Citation> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(t) = v.get("output_text").and_then(|x| x.as_str()) {
+        answer.push_str(t);
+    }
+
+    if let Some(output) = v.get("output").and_then(|x| x.as_array()) {
+        for item in output {
+            let Some(content) = item.get("content").and_then(|c| c.as_array()) else { continue; };
+            for block in content {
+                let btype = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                if btype == "output_text" || btype == "text" {
+                    if answer.is_empty() {
+                        if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
+                            answer.push_str(t);
+                        }
+                    }
+                    if let Some(anns) = block.get("annotations").and_then(|a| a.as_array()) {
+                        for ann in anns {
+                            push_citation(ann, &mut citations, &mut seen);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if citations.is_empty() {
+        collect_urls(v, &mut citations, &mut seen);
+    }
+
+    SearchResult { answer: answer.trim().to_string(), citations }
+}
+
+fn push_citation(obj: &Value, out: &mut Vec<Citation>, seen: &mut HashSet<String>) {
+    if let Some(url) = obj.get("url").and_then(|u| u.as_str()) {
+        if seen.insert(url.to_string()) {
+            let title = obj.get("title").and_then(|t| t.as_str()).map(|s| s.to_string());
+            out.push(Citation { url: url.to_string(), title });
+        }
+    }
+}
+
+fn collect_urls(v: &Value, out: &mut Vec<Citation>, seen: &mut HashSet<String>) {
+    match v {
+        Value::Object(map) => {
+            let looks_citation = map.contains_key("url")
+                && (map.get("type").and_then(|t| t.as_str())
+                        .map(|t| t.contains("citation") || t.contains("url"))
+                        .unwrap_or(false)
+                    || map.contains_key("title"));
+            if looks_citation {
+                push_citation(v, out, seen);
+            }
+            for child in map.values() {
+                collect_urls(child, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_urls(child, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// label 规则:title 非空且不是纯数字编号时用 title,否则用 URL。
+fn citation_label(c: &Citation) -> String {
+    match &c.title {
+        Some(t) if !t.trim().is_empty() && !t.trim().chars().all(|ch| ch.is_ascii_digit()) => t.clone(),
+        _ => c.url.clone(),
+    }
+}
+
+pub fn render_markdown(r: &SearchResult) -> String {
+    let mut out = String::new();
+    out.push_str(&r.answer);
+    if !r.citations.is_empty() {
+        out.push_str("\n\n## 来源\n");
+        for (i, c) in r.citations.iter().enumerate() {
+            out.push_str(&format!("{}. [{}]({})\n", i + 1, citation_label(c), c.url));
+        }
+    }
+    out
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
@@ -51,6 +155,71 @@ pub fn build_request(query: &str, depth: Depth, sources: &Sources) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load_fixture() -> serde_json::Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/responses_search.json");
+        let data = std::fs::read_to_string(path).expect("fixture present (run Task 1)");
+        serde_json::from_str(&data).expect("fixture is valid JSON")
+    }
+
+    #[test]
+    fn parses_answer_and_citations_from_real_fixture() {
+        let v = load_fixture();
+        let r = parse_response(&v);
+        assert!(!r.answer.is_empty(), "answer should be extracted");
+        assert!(!r.citations.is_empty(), "at least one citation expected from a web search");
+        for c in &r.citations {
+            assert!(c.url.starts_with("http"), "citation url looks like a URL: {}", c.url);
+        }
+    }
+
+    #[test]
+    fn render_markdown_includes_sources_section() {
+        let r = SearchResult {
+            answer: "答案正文".into(),
+            citations: vec![
+                Citation { url: "https://a.com".into(), title: Some("A".into()) },
+                Citation { url: "https://b.com".into(), title: None },
+            ],
+        };
+        let md = render_markdown(&r);
+        assert!(md.starts_with("答案正文"));
+        assert!(md.contains("## 来源"));
+        assert!(md.contains("[A](https://a.com)"));
+        assert!(md.contains("[https://b.com](https://b.com)"));
+    }
+
+    #[test]
+    fn render_uses_url_label_for_numeric_title() {
+        let r = SearchResult {
+            answer: "x".into(),
+            citations: vec![Citation { url: "https://c.com".into(), title: Some("1".into()) }],
+        };
+        let md = render_markdown(&r);
+        assert!(md.contains("[https://c.com](https://c.com)"));
+        assert!(!md.contains("[1](https://c.com)"));
+    }
+
+    #[test]
+    fn render_markdown_omits_sources_when_empty() {
+        let r = SearchResult { answer: "x".into(), citations: vec![] };
+        let md = render_markdown(&r);
+        assert!(!md.contains("## 来源"));
+    }
+
+    #[test]
+    fn parse_dedupes_citations() {
+        let v = serde_json::json!({
+            "output": [{"type":"message","content":[{"type":"output_text","text":"hi",
+              "annotations":[
+                {"type":"url_citation","url":"https://x.com/1","title":"1"},
+                {"type":"url_citation","url":"https://x.com/1","title":"1"}
+              ]}]}]
+        });
+        let r = parse_response(&v);
+        assert_eq!(r.citations.len(), 1);
+        assert_eq!(r.answer, "hi");
+    }
 
     #[test]
     fn expert_uses_grok43_high_effort_both_sources() {
