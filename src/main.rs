@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod error;
 mod models;
+mod proxy;
 mod tokens;
 mod translate;
 
