@@ -1,0 +1,64 @@
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use std::sync::Arc;
+use tower::ServiceExt;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use grokx::auth::store::TokenSet;
+use grokx::proxy::{router, AppState};
+use grokx::tokens::TokenManager;
+
+fn future_tokens(token: &str) -> TokenSet {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    TokenSet { access_token: token.into(), refresh_token: "rt".into(), expires_at: now + 99999, id_token: None, token_type: "Bearer".into() }
+}
+
+fn state(upstream: String) -> AppState {
+    let tm = TokenManager::new(future_tokens("secret-token"), reqwest::Client::new(), "http://unused".into(), std::env::temp_dir().join("grokx-it2.json"));
+    AppState {
+        http: reqwest::Client::new(),
+        tokens: Arc::new(tm),
+        upstream_base: upstream,
+        default_model: "grok-4.3".into(),
+        model_map: Default::default(),
+        require_key: None,
+    }
+}
+
+#[tokio::test]
+async fn messages_translates_to_anthropic_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header("authorization", "Bearer secret-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "chatcmpl-1",
+            "model": "grok-4.3",
+            "choices": [{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+        })))
+        .mount(&server)
+        .await;
+
+    let app = router(state(format!("{}/v1", server.uri())));
+    let req_body = serde_json::json!({
+        "model": "claude-3-5-sonnet-20241022",
+        "max_tokens": 100,
+        "messages": [{"role":"user","content":"hi"}]
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(req_body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["type"], "message");
+    assert_eq!(v["role"], "assistant");
+    assert_eq!(v["content"][0]["type"], "text");
+    assert_eq!(v["content"][0]["text"], "Hello!");
+}
