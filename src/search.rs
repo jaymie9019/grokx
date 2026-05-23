@@ -64,10 +64,11 @@ fn collect_urls(v: &Value, out: &mut Vec<Citation>, seen: &mut HashSet<String>) 
     match v {
         Value::Object(map) => {
             let looks_citation = map.contains_key("url")
-                && (map.get("type").and_then(|t| t.as_str())
-                        .map(|t| t.contains("citation") || t.contains("url"))
-                        .unwrap_or(false)
-                    || map.contains_key("title"));
+                && map
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .map(|t| t.contains("citation"))
+                    .unwrap_or(false);
             if looks_citation {
                 push_citation(v, out, seen);
             }
@@ -310,5 +311,13 @@ mod tests {
         let tools = req["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["type"], "x_search");
+    }
+
+    #[tokio::test]
+    async fn run_search_errors_when_both_sources_off() {
+        let err = run_search("q".into(), Depth::Fast, Sources { web: false, x: false })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("搜索源"));
     }
 }
